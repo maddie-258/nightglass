@@ -1,7 +1,7 @@
 // Offline support. App files are fetched fresh whenever there's a connection, so updates
 // published to the site show up on the next launch; the saved copy is used only offline.
-const CACHE = "nightglass-v3";
-const SHELL = ["./", "index.html", "manifest.json", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
+const CACHE = "nightglass-v4";
+const SHELL = ["./", "index.html", "manifest.json", "icons/favicon.svg", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
