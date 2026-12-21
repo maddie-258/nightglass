@@ -179,37 +179,85 @@ function fitCamera(pairs, center, W, H, k1 = 0, iters = 4) {
 }
 
 // ---------------- Catalog index ----------------
+// Every naked-eye star (Yale Bright Star Catalogue, ~9,100 stars). The ~230 stars that have proper
+// names and stories (STARS in data.js) are attached to their catalog entries.
 let _index = null;
 function catalogIndex() {
   if (_index) return _index;
-  const stars = STARS.map((s, i) => ({ i, name: s[0], ra: s[1], dec: s[2], mag: s[3], con: s[4], sp: s[5], bayer: s[6], v: radecToVec(s[1], s[2]) }));
-  const byName = Object.fromEntries(stars.map(s => [s.name, s]));
-  // Pairs from 0.15° (tight groups like the Pleiades, for zoomed-in photos) to 55° apart.
-  const n = stars.length, maxCos = Math.cos(55 * D2R), minCos = Math.cos(0.15 * D2R);
-  const near = new Uint8Array(n * n);
-  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
-    const d = dot(stars[i].v, stars[j].v);
-    if (d > maxCos && d < minCos) near[i * n + j] = near[j * n + i] = 1;
+  const stars = [];
+  for (const line of BSC_DATA.split("\n")) {
+    const f = line.split(";"); if (f.length < 7) continue;
+    const ra = +f[0], dec = +f[1];
+    stars.push({ ra, dec, mag: +f[2], desig: f[3], con: f[4], sp: f[5] || "A", hr: f[6], v: radecToVec(ra, dec) });
   }
-  // Triangles hashed by side ratios, measured in a gnomonic projection about their centroid.
-  const BIN = 0.025, grid = new Map(), tris = [];
-  const solid = stars.filter(s => s.mag <= 6).map(s => s.i);
-  for (let ai = 0; ai < solid.length; ai++) for (let bi = ai + 1; bi < solid.length; bi++) {
-    const A = solid[ai], Bq = solid[bi]; if (!near[A * n + Bq]) continue;
-    for (let ci = bi + 1; ci < solid.length; ci++) {
-      const C = solid[ci]; if (!near[A * n + C] || !near[Bq * n + C]) continue;
-      const cen = norm([stars[A].v[0] + stars[Bq].v[0] + stars[C].v[0], stars[A].v[1] + stars[Bq].v[1] + stars[C].v[1], stars[A].v[2] + stars[Bq].v[2] + stars[C].v[2]]);
-      const B = makeBasis(cen);
-      const pts = [tangent(B, stars[A].v), tangent(B, stars[Bq].v), tangent(B, stars[C].v)];
-      if (pts.some(p => !p)) continue;
-      const t = triShape(pts, [A, Bq, C]); if (!t) continue;
-      tris.push(t);
-      const key = Math.floor(t.r1 / BIN) * 1000 + Math.floor(t.r2 / BIN);
-      if (!grid.has(key)) grid.set(key, []);
-      grid.get(key).push(t);
+  // Attach proper names: the catalog entry within 0.15° whose brightness is closest.
+  const cosNear = Math.cos(0.15 * D2R);
+  for (const n of STARS) {
+    const v = radecToVec(n[1], n[2]);
+    let best = null, bd = Infinity;
+    for (const st of stars) {
+      if (st.named || dot(st.v, v) < cosNear) continue;
+      const d = Math.abs(st.mag - n[3]); if (d < bd) { bd = d; best = st; }
+    }
+    if (!best || bd > 1.3) { best = { ra: n[1], dec: n[2], mag: n[3], desig: "", con: n[4], sp: n[5], hr: "", v }; stars.push(best); }
+    // A close double (Porrima, Alpha Centauri) is listed as two stars but photographs as one point:
+    // keep one entry with the pair's combined brightness.
+    Object.assign(best, { name: n[0], named: true, bayer: n[6], con: n[4], sp: n[5] || best.sp, mag: n[3] });
+  }
+  const cosSame = Math.cos(0.03 * D2R), namedList = stars.filter(o => o.named);
+  for (let i = stars.length - 1; i >= 0; i--) {
+    const st = stars[i]; if (st.named) continue;
+    if (namedList.some(o => dot(o.v, st.v) > cosSame)) stars.splice(i, 1);
+  }
+  for (const st of stars) if (!st.named) {
+    st.bayer = st.desig ? `${st.desig} ${st.con}` : `HR ${st.hr}`;
+    st.name = st.bayer;
+  }
+  stars.sort((p, q) => p.mag - q.mag);
+  stars.forEach((st, i) => st.i = i);
+  const byName = Object.fromEntries(stars.map(st => [st.name, st]));
+
+  // Pattern library: triangles of brighter stars at four scales, so zoomed-in shots (a cluster a
+  // degree across) and wide ones (half the sky) both have patterns that fit. Each star is paired
+  // with its brightest neighbours at each scale, which keeps the library compact.
+  const IDX_MAG = 4.6, idx = stars.filter(st => st.mag <= IDX_MAG), n = idx.length;
+  const BIN = 0.025, grid = new Map(), seen = new Set();
+  let ntri = 0;
+  const addTri = ids => {
+    ids = ids.slice().sort((p, q) => p - q); const key = (ids[0] * 2048 + ids[1]) * 2048 + ids[2];
+    if (seen.has(key)) return; seen.add(key);
+    const P = ids.map(k => idx[k].v);
+    const B = makeBasis(norm([P[0][0] + P[1][0] + P[2][0], P[0][1] + P[1][1] + P[2][1], P[0][2] + P[1][2] + P[2][2]]));
+    const pts = P.map(v => tangent(B, v)); if (pts.some(q => !q)) return;
+    const t = triShape(pts, ids.map(k => idx[k].i)); if (!t) return;
+    const gk = Math.floor(t.r1 / BIN) * 1000 + Math.floor(t.r2 / BIN);
+    if (!grid.has(gk)) grid.set(gk, []);
+    grid.get(gk).push(t); ntri++;
+  };
+  const ang = new Float32Array(n * n);
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) ang[i * n + j] = ang[j * n + i] = Math.acos(Math.min(1, dot(idx[i].v, idx[j].v))) * R2D;
+  // 1. Every triangle of the brightest stars (to magnitude 3.6) up to 55° across: the shapes the
+  //    brightest points of a wide phone photo make.
+  const bright = []; for (let i = 0; i < n; i++) if (idx[i].mag <= 3.6) bright.push(i);
+  for (let a = 0; a < bright.length; a++) for (let b = a + 1; b < bright.length; b++) {
+    const A = bright[a], B2 = bright[b], dab = ang[A * n + B2]; if (dab < 0.15 || dab > 55) continue;
+    for (let c = b + 1; c < bright.length; c++) {
+      const C = bright[c], dac = ang[A * n + C], dbc = ang[B2 * n + C];
+      if (dac < 0.15 || dac > 55 || dbc < 0.15 || dbc > 55) continue;
+      addTri([A, B2, C]);
     }
   }
-  _index = { stars, byName, grid, BIN, tris };
+  // 2. Smaller patterns down to magnitude 4.6 at three scales, for zoomed-in shots: each star with
+  //    pairs of its brightest neighbours at that scale.
+  const BANDS = [[0.2, 1.4], [1, 4.5], [3.5, 14]];
+  for (const [lo, hi] of BANDS) for (let i = 0; i < n; i++) {
+    const near = [];
+    for (let j = 0; j < n; j++) if (j !== i && ang[i * n + j] >= lo && ang[i * n + j] <= hi) near.push(j);
+    near.sort((p, q) => idx[p].mag - idx[q].mag);
+    const top = near.slice(0, 9);
+    for (let x = 0; x < top.length; x++) for (let y = x + 1; y < top.length; y++) addTri([i, top[x], top[y]]);
+  }
+  _index = { stars, byName, grid, BIN, idxStars: idx, ntri };
   return _index;
 }
 
@@ -227,122 +275,145 @@ function triShape(pts, ids) {
 }
 
 // ---------------- Solver ----------------
-// detections: [{x, y, flux}] sorted brightest first. Returns {camera, matches, rms} or null.
-async function plateSolve(detections, W, H, onProgress, date) {
-  const idx = catalogIndex();
-  const stars = idx.stars;
-  // Bright planets often outshine every star in a photo: check them too when scoring a match.
-  const targets = date ? stars.concat(solarSystem(date).filter(b => b.kind === "planet" && b.mag < 1.5)
-    .map(b => ({ name: b.name, v: b.vec, mag: b.mag, isPlanet: true }))) : stars;
-  const pts = detections.filter(d => !d.extended).slice(0, 45);
-  if (pts.length < 4) return null;
-  const diag = Math.hypot(W, H);
-  const looseR = Math.max(6, diag * 0.018);
-  const top = pts.slice(0, Math.min(14, pts.length));
-
-  // Image triangles. Image y points down, so flip y to match the (u, w) handedness used for the catalog.
-  const imgTris = [];
-  for (let i = 0; i < top.length; i++) for (let j = i + 1; j < top.length; j++) for (let k = j + 1; k < top.length; k++) {
-    const P = [top[i], top[j], top[k]].map(p => [p.x, -p.y]);
-    const t = triShape(P, [i, j, k]);
-    if (!t || t.c < diag * 0.04) continue;
-    imgTris.push(t);
+// Matches each detected star to its nearest catalog star (brightest catalog stars first) within R.
+function matchStars(cam, targets, pts, W, H, R, limit) {
+  const [fx, fy] = cam.fov();
+  const cosLim = Math.cos(Math.min(85, Math.hypot(fx, fy) / 2 + 2) * D2R);
+  const used = new Uint8Array(pts.length), matches = [], inFrame = [];
+  for (const s of targets) {
+    if (dot(s.v, cam.B.c) < cosLim) continue;
+    const p = cam.project(s.v); if (!p || p[0] < 0 || p[1] < 0 || p[0] > W || p[1] > H) continue;
+    inFrame.push(s);
+    let bi = -1, bd = R;
+    for (let q = 0; q < pts.length; q++) { if (used[q]) continue; const d = Math.hypot(pts[q].x - p[0], pts[q].y - p[1]); if (d < bd) { bd = d; bi = q; } }
+    if (bi >= 0) { used[bi] = 1; matches.push({ star: s, det: pts[bi], d: bd }); }
+    if (limit && inFrame.length >= limit) break;
   }
-  // Brighter, larger triangles first: they are the most likely to be real catalog stars.
+  return { matches, inFrame };
+}
+
+// How strongly the photo supports a camera, as log-odds (natural log) against chance alignment.
+// Going from the brightest catalog star in the frame downward, each one is either found where
+// predicted (strong evidence: a random point rarely falls that close) or missing (mild evidence
+// against: clouds, trees and noise hide some stars). A photo only reaches a certain depth, so the
+// evidence is taken at the depth where it is strongest.
+function verifyCamera(cam, targets, pts, W, H, R) {
+  // Bright catalog stars should be among the brighter points in the photo, so the evidence is also
+  // weighed using only the brightest detections (in a dense field, faint background stars would
+  // otherwise make a chance alignment look likely). The strongest reading is kept.
+  let out = null;
+  for (const n of [20, 40, 80, pts.length]) {
+    if (n > pts.length || (out && n === out.n)) continue;
+    const sub = pts.slice(0, n), Nd = sub.length;
+    const { matches, inFrame } = matchStars(cam, targets, sub, W, H, R, Math.max(12, Math.min(220, Nd * 2)));
+    if (inFrame.length < 4) continue;
+    const q = 1 - Math.exp(-Nd * Math.PI * R * R / (W * H)), pm = 0.8;
+    const hit = Math.log(pm / q), miss = Math.log((1 - pm) / (1 - q));
+    const found = new Set(matches.map(m => m.star));
+    let lo = 0, best = -99, depthMag = -9;
+    for (const st of inFrame) { lo += found.has(st) ? hit : miss; if (lo > best) { best = lo; depthMag = st.mag; } }
+    best -= Math.log(4); // fair cost for trying several readings
+    let se = 0; for (const m of matches) se += m.d * m.d;
+    const r = { lo: best, depthMag, matches, inFrame, n, rms: matches.length ? Math.sqrt(se / matches.length) : 99 };
+    if (!out || r.lo > out.lo) out = r;
+  }
+  return out || { lo: -99, matches: [], inFrame: [] };
+}
+
+// detections: [{x, y, flux}] sorted brightest first. Returns {camera, matches, rms, logOdds} or null.
+async function plateSolve(detections, W, H, onProgress, date) {
+  const idx = catalogIndex(), stars = idx.stars;
+  const planets = date ? solarSystem(date).filter(b => b.kind === "planet" && b.mag < 1.5).map(b => ({ name: b.name, v: b.vec, mag: b.mag, isPlanet: true })) : [];
+  // Bright planets often outshine every star in a photo: they count as landmarks too.
+  const targets = stars.concat(planets).sort((p, q) => p.mag - q.mag);
+  const quickTargets = idx.idxStars.concat(planets);
+  const pts = detections.filter(d => !d.extended).slice(0, 150);
+  if (pts.length < 4) return null;
+  const diag = Math.hypot(W, H), looseR = Math.max(6, diag * 0.016), tightR = Math.max(4, diag * 0.006);
+  const quickPts = pts.slice(0, 40);
+
+  // Image triangles: every triple of the 12 brightest points, plus each of the 30 brightest with
+  // pairs of its 5 nearest bright neighbours (small patterns, as in a zoomed-in shot).
+  const top = pts.slice(0, 30), imgTris = [], seen = new Set();
+  const addTri = (i, j, k) => {
+    const ids = [i, j, k].sort((p, q) => p - q), key = ids.join(","); if (seen.has(key)) return; seen.add(key);
+    const t = triShape(ids.map(m => [top[m].x, -top[m].y]), ids); // image y points down
+    if (t && t.c > diag * 0.015) imgTris.push(t);
+  };
+  for (let i = 0; i < Math.min(12, top.length); i++) for (let j = i + 1; j < Math.min(12, top.length); j++) for (let k = j + 1; k < Math.min(12, top.length); k++) addTri(i, j, k);
+  for (let i = 0; i < top.length; i++) {
+    const nn = top.map((p, j) => [j, Math.hypot(p.x - top[i].x, p.y - top[i].y)]).filter(([j]) => j !== i).sort((a, b) => a[1] - b[1]).slice(0, 5).map(([j]) => j);
+    for (let x = 0; x < nn.length; x++) for (let y = x + 1; y < nn.length; y++) addTri(i, nn[x], nn[y]);
+  }
   imgTris.sort((p, q) => (p.ids[0] + p.ids[1] + p.ids[2]) - (q.ids[0] + q.ids[1] + q.ids[2]));
 
-  let best = null, tested = 0;
-  const TOL = 0.03;
-  const t0 = performance.now(); let lastYield = t0;
-
-  const score = (cam, R = looseR) => {
-    const [fx, fy] = cam.fov();
-    if (!(fx > 0.5 && fx < 130 && fy > 0.3 && fy < 130)) return null;
-    const cosLim = Math.cos(Math.min(85, Math.hypot(fx, fy) / 2 + 3) * D2R);
-    const used = new Set(), matches = [], inside = [];
-    let se = 0, inFrame = 0;
-    const mx = W * 0.03, my = H * 0.03;
-    for (const s of targets) {
-      if (dot(s.v, cam.B.c) < cosLim) continue;
-      const p = cam.project(s.v); if (!p) continue;
-      if (p[0] < -5 || p[1] < -5 || p[0] > W + 5 || p[1] > H + 5) continue;
-      if (s.mag < 3.2) inFrame++;
-      if (p[0] > mx && p[1] > my && p[0] < W - mx && p[1] < H - my) inside.push(s);
-      let bi = -1, bd = R;
-      for (let q = 0; q < pts.length; q++) {
-        if (used.has(q)) continue;
-        const dd = Math.hypot(pts[q].x - p[0], pts[q].y - p[1]);
-        if (dd < bd) { bd = dd; bi = q; }
-      }
-      if (bi >= 0) { used.add(bi); matches.push({ star: s, det: pts[bi], d: bd }); se += bd * bd; }
+  // Turn a 3-star guess into a refined camera and judge it against the whole catalog.
+  const refine = cam0 => {
+    let cam = cam0;
+    let { matches } = matchStars(cam, quickTargets, quickPts, W, H, looseR);
+    if (matches.length < 4) return null;
+    for (let round = 0; round < 5; round++) {
+      const R = round < 2 ? looseR : round < 4 ? looseR * 0.6 : tightR * 1.5;
+      const pairs = matches.map(m => ({ x: m.det.x, y: m.det.y, v: m.star.v }));
+      const k1 = pairs.length >= 8 && round >= 2 ? estimateK1(cam, pairs) : cam.k1;
+      const c2 = fitCamera(pairs, cam.B.c, W, H, k1, 3); if (!c2) break;
+      const fx = c2.fov()[0]; if (!(fx > 0.5 && fx < 130)) return null;
+      const m2 = matchStars(c2, round < 2 ? quickTargets : targets, round < 2 ? quickPts : pts, W, H, R, 160).matches;
+      if (m2.length < 4) break;
+      cam = c2; matches = m2;
     }
-    const n = matches.length;
-    if (n < 3) return { matches, rms: 99, inFrame, comp: 0, rho: 0 };
-    // Completeness: catalog stars at least as bright as most matched ones should have been detected.
-    const mags = matches.map(m => m.star.mag).sort((a, b) => a - b), mLim = mags[Math.floor(0.75 * (n - 1))];
-    const bright = inside.filter(st => st.mag <= mLim);
-    const hit = new Set(matches.map(m => m.star));
-    const comp = bright.length ? bright.filter(st => hit.has(st)).length / bright.length : 0;
-    // Brightness agreement: Spearman rank correlation of catalog magnitude vs detected flux.
-    const rank = arr => { const o = arr.map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]), r = new Array(arr.length); o.forEach(([, i], k) => r[i] = k); return r; };
-    const rm = rank(matches.map(m => m.star.mag)), rf = rank(matches.map(m => -m.det.flux));
-    let d2 = 0; for (let i = 0; i < n; i++) d2 += (rm[i] - rf[i]) ** 2;
-    const rho = 1 - 6 * d2 / (n * (n * n - 1));
-    return { matches, rms: Math.sqrt(se / n), inFrame, comp, rho };
+    const v = verifyCamera(cam, targets, pts, W, H, tightR * 1.5);
+    return { cam, ...v };
   };
 
+  let best = null, tested = 0;
+  const t0 = performance.now(); let lastYield = t0;
+  const TOL = 0.03;
+  outer:
   for (let ti = 0; ti < imgTris.length; ti++) {
     const it = imgTris[ti];
     const k1 = Math.floor(it.r1 / idx.BIN), k2 = Math.floor(it.r2 / idx.BIN);
     for (let d1 = -1; d1 <= 1; d1++) for (let d2 = -1; d2 <= 1; d2++) {
       const bucket = idx.grid.get((k1 + d1) * 1000 + k2 + d2); if (!bucket) continue;
       for (const ct of bucket) {
-        if (ct.orient !== it.orient) continue;
-        if (Math.abs(ct.r1 - it.r1) > TOL || Math.abs(ct.r2 - it.r2) > TOL) continue;
+        if (ct.orient !== it.orient || Math.abs(ct.r1 - it.r1) > TOL || Math.abs(ct.r2 - it.r2) > TOL) continue;
         tested++;
         const pairs = [0, 1, 2].map(m => ({ x: top[it.ids[m]].x, y: top[it.ids[m]].y, v: stars[ct.ids[m]].v }));
-        const cen = norm(pairs.reduce((acc, p) => [acc[0] + p.v[0], acc[1] + p.v[1], acc[2] + p.v[2]], [0, 0, 0]));
-        const cam = fitCamera(pairs, cen, W, H, 0, 3);
+        const cam = fitCamera(pairs, norm(pairs.reduce((a, p) => [a[0] + p.v[0], a[1] + p.v[1], a[2] + p.v[2]], [0, 0, 0])), W, H, 0, 3);
         if (!cam) continue;
-        const sc = score(cam);
-        if (!sc || sc.matches.length < 4) continue;
-        const val = sc.matches.length * (0.4 + sc.comp) + 2 * sc.rho - 4 * sc.rms / looseR;
-        if (!best || val > best.val) best = { val, cam, ...sc };
+        const fx = cam.fov()[0]; if (!(fx > 0.5 && fx < 130)) continue;
+        // Quick screen against the bright stars only; refine and fully judge the promising ones.
+        // Quick screen against the bright stars only. With many stars in frame a few chance
+        // alignments are normal, so a guess must clearly beat chance before the full check.
+        const qm = matchStars(cam, quickTargets, quickPts, W, H, looseR, quickPts.length), quick = qm.matches.length;
+        const chance = qm.inFrame.length * (1 - Math.exp(-quickPts.length * Math.PI * looseR * looseR / (W * H)));
+        // Judge by how far the guess beats chance in its own field of view, not by the raw count:
+        // 6 of 6 bright stars in a small field is far stronger evidence than 10 coincidences in a wide one.
+        const z = (quick - chance) / Math.sqrt(chance + 1);
+        if (quick < 5 || z < 3) continue;
+        const r = refine(cam);
+        if (r && (!best || r.lo > best.lo)) best = r;
+        if (best && best.lo > 40) break outer; // overwhelming: stop searching
       }
     }
-    if (best && best.comp >= 0.6 && best.rho > 0.3 && (best.matches.length >= 12 || (best.matches.length >= 7 && best.rms < looseR * 0.2))) break;
     if (performance.now() - lastYield > 50) {
       onProgress && onProgress(Math.min(0.95, ti / imgTris.length));
       await new Promise(r => setTimeout(r, 0));
       lastYield = performance.now();
-      if (performance.now() - t0 > 12000) break;
+      if (performance.now() - t0 > 8000) break; // real matches are found in well under a second
     }
   }
-  if (!best) return null;
-
-  // Refine: refit with every match, solve for lens distortion, then tighten the match radius
-  // so neighbouring stars in crowded fields aren't swapped.
-  const tightR = Math.max(6, diag * 0.008);
-  let cam = best.cam, sc = best;
-  for (let round = 0; round < 6; round++) {
-    const R = round < 3 ? looseR : tightR;
-    const pairs = sc.matches.map(m => ({ x: m.det.x, y: m.det.y, v: m.star.v }));
-    const k1 = round >= 2 ? estimateK1(cam, pairs) : cam.k1;
-    const c2 = fitCamera(pairs, cam.B.c, W, H, k1, 3);
-    if (!c2) break;
-    const s2 = score(c2, R);
-    if (!s2 || (R === looseR && s2.matches.length < sc.matches.length - 1)) break;
-    cam = c2; sc = s2;
-  }
-  if (sc.matches.length < 3) return null;
-  // Accept only if the match is far better than random alignment would give, most bright stars
-  // in the field were found, brighter catalog stars look brighter in the photo, and the fit is
-  // pixel-accurate (chance coincidences scatter across the whole match radius).
-  const expectRandom = sc.inFrame * pts.length * Math.PI * tightR * tightR / (W * H);
-  const n = sc.matches.length;
-  const ok = n >= expectRandom * 3 + 2 && sc.comp >= 0.45 && sc.rho >= 0.15 && sc.rms < tightR * 0.5 &&
-    (n >= 7 || (n >= 5 && sc.comp >= 0.6 && sc.rho >= 0.7 && sc.rms < tightR * 0.35));
-  return ok ? { camera: cam, matches: sc.matches, rms: sc.rms, comp: sc.comp, rho: sc.rho, tested } : null;
+  // Accept only when the photo makes this camera overwhelmingly more likely than chance
+  // (odds above about a billion to one, which also covers the many guesses tried).
+  if (!best || best.lo < 25 || best.matches.length < 6) return null;
+  // Final list: every catalog star within a tight radius, for labelling.
+  // Label with a radius set by how well the fit actually lines up, so crowded fields don't swap neighbours.
+  const finR = Math.max(3, Math.min(tightR * 1.5, 3 * (best.rms || tightR) + 1.5));
+  // Only stars down to the depth this photo actually reaches get labels; fainter catalog stars
+  // would otherwise be pinned on noise or hot pixels near where they "should" be.
+  const fin = matchStars(best.cam, targets.filter(t => t.mag <= best.depthMag + 0.3), pts, W, H, finR);
+  let se = 0; for (const m of fin.matches) se += m.d * m.d;
+  return { camera: best.cam, matches: fin.matches, rms: Math.sqrt(se / Math.max(1, fin.matches.length)), logOdds: best.lo, tested };
 }
 
 function estimateK1(cam, pairs) {

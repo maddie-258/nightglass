@@ -91,6 +91,9 @@ async function enhanceImage(srcCanvas, onStep) {
     return o;
   };
   const Rb = blur(R), Gb = blur(G), Bb = blur(B);
+  // Unsmoothed luminance, kept to tell hot pixels (one bright pixel) from stars (light spread over neighbours).
+  const lumRaw = new Float32Array(N);
+  for (let p = 0; p < N; p++) lumRaw[p] = 0.2126 * R[p] + 0.7152 * G[p] + 0.0722 * B[p];
   const lumB = new Float32Array(N);
   for (let p = 0; p < N; p++) lumB[p] = 0.2126 * Rb[p] + 0.7152 * Gb[p] + 0.0722 * Bb[p];
   // Robust noise estimate from the median absolute deviation of the blurred luminance.
@@ -172,21 +175,21 @@ async function enhanceImage(srcCanvas, onStep) {
   // Where the photo itself is burnt out to white: the cores of bright stars.
   const burnt = new Uint8Array(N);
   for (let p = 0; p < N; p++) burnt[p] = Math.max(src[p * 4], src[p * 4 + 1], src[p * 4 + 2]) >= 250 ? 1 : 0;
-  return { enhanced, lum, lumGlow, sigma, W, H, sat: burnt };
+  return { enhanced, lum, lumGlow, sigma, W, H, sat: burnt, raw: lumRaw };
 }
 
 // Local maxima above k·sigma, measured with a small aperture.
-function detectStars(lum, W, H, sigma, sat) {
+function detectStars(lum, W, H, sigma, sat, raw) {
   let found = [];
   for (const k of [6, 4.5, 3.5]) {
-    found = findPeaks(lum, W, H, sigma * k, sigma, sat);
+    found = findPeaks(lum, W, H, sigma * k, sigma, sat, raw);
     if (found.filter(d => !d.extended).length >= 12) break;
   }
   found.sort((a, b) => b.flux - a.flux);
   return [...found.filter(d => !d.extended).slice(0, 120), ...found.filter(d => d.extended).slice(0, 10)];
 }
 
-function findPeaks(lum, W, H, thr, sigma, sat) {
+function findPeaks(lum, W, H, thr, sigma, sat, raw) {
   const R = 3, out = [], m = 9;
   for (let y = m; y < H - m; y++) {
     const row = y * W;
@@ -233,6 +236,14 @@ function findPeaks(lum, W, H, thr, sigma, sat) {
           sx += q * dx; sy += q * dy; sf += q;
           if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1 && (dx || dy) && q > thr * 0.35) nb++; } }
       if (nb < 2 || sf <= 0) continue; // single hot pixel
+      // Hot pixel: in the unsmoothed photo, one bright pixel whose neighbours are all far dimmer.
+      if (raw) {
+        let hp = -Infinity, hx = x, hy = y;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const q = raw[(y + dy) * W + x + dx]; if (q > hp) { hp = q; hx = x + dx; hy = y + dy; } }
+        let nsum = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (dx || dy) nsum += raw[(hy + dy) * W + hx + dx];
+        if (hp > 6 * sigma && nsum / 8 < 0.22 * hp) continue;
+      }
       // A star's bright core is round; a band (horizon glow, a rooftop edge) is long and thin.
       // Measure the shape of the part brighter than half the peak.
       {

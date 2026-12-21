@@ -93,7 +93,7 @@ function buildHome() {
   const key = ["star", "planet", "galaxy", "nebula", "cluster", "moon", "feature", "comet", "trail"].map(k =>
     `<div class="key-item" style="color:${KINDS[k].color}"><span class="ring"></span><span style="color:#c3cae0">${KINDS[k].plural}</span></div>`).join("");
   $("#homeKey").innerHTML = key + `<div class="key-item" style="color:var(--c-planet)"><span class="ring dashed"></span><span style="color:#c3cae0">Predicted position</span></div>`;
-  $("#catalogLine").textContent = `Catalog · ${STARS.length} stars · ${DSOS.length} deep-sky objects · 7 planets + Moon`;
+  $("#catalogLine").textContent = `Catalog · ${BSC_DATA.split("\n").length.toLocaleString()} stars · ${DSOS.length} deep-sky objects · 7 planets + Moon`;
   startTwinkle();
 }
 
@@ -155,7 +155,7 @@ async function run(source, date, isSample, entry) {
     step("detect"); await tick();
     const glare = d => disc && Math.hypot(d.x - disc.x, d.y - disc.y) < Math.max(disc.r * 2.5, disc.r + 25);
     S.trails = detectTrails(res.lum, res.W, res.H, res.sigma, (x, y) => glare({ x, y }));
-    const allDets = detectStars(res.lum, res.W, res.H, res.sigma, res.sat).filter(d => !S.trails.some(t => distToSegment(d.x, d.y, t) < t.width + 4));
+    const allDets = detectStars(res.lum, res.W, res.H, res.sigma, res.sat, res.raw).filter(d => !S.trails.some(t => distToSegment(d.x, d.y, t) < t.width + 4));
     // Nothing shines in front of the Moon: several crisp stars inside the disc mean it's something else (a nebula, a light).
     if (disc && disc.r >= 12) {
       // Lunar peaks and craters are never brighter than the Moon's brightest ground; stars in front of a glow are.
@@ -599,15 +599,22 @@ function buildObjects() {
   if (S.solve) {
     const cam = S.solve.camera, idx = catalogIndex();
     const usedDet = new Set();
-    for (const m of S.solve.matches) {
+    // Every matched star counts toward the identification, but only the notable ones are ringed:
+    // stars with proper names, plus the brightest others (up to 60 in all).
+    const shown = S.solve.matches.filter(m => !m.star.isPlanet).sort((a, b) => (b.star.named - a.star.named) || a.star.mag - b.star.mag);
+    let nShown = 0;
+    for (const m of shown) {
       usedDet.add(m.det);
-      if (m.star.isPlanet) continue; // labelled below from the planet's own position
       const s = m.star;
+      if (!s.named && (s.mag > 4.5 || nShown >= 60)) continue;
+      nShown++;
       objs.push({ id: "s:" + s.name, kind: "star", name: s.name, x: m.det.x, y: m.det.y, mag: s.mag, star: s, detected: true });
     }
+    for (const m of S.solve.matches) usedDet.add(m.det); // planets that helped are labelled below from their own position
     // Bright catalog stars that are in frame but weren't matched still get a ring if a detection is near.
     const pts = S.detections.filter(d => !d.extended && !usedDet.has(d));
     for (const s of idx.stars) {
+      if (s.mag > 3.5) break; // the catalog is sorted brightest first
       if (objs.some(o => o.star === s)) continue;
       const p = cam.project(s.v); if (!inFrame(p)) continue;
       const near = pts.find(d => Math.hypot(d.x - p[0], d.y - p[1]) < Math.max(6, Math.hypot(W, H) * 0.008));
@@ -620,7 +627,8 @@ function buildObjects() {
       const p = cam.project(b.vec); if (!inFrame(p, 4)) continue;
       const searchR = Math.max(10, Math.hypot(W, H) * 0.015);
       const cand = S.detections.filter(d => Math.hypot(d.x - p[0], d.y - p[1]) < searchR * (b.kind === "moon" ? 3 : 1)).sort((a, c) => c.flux - a.flux)[0];
-      const det = cand && !objs.some(o => o.x === cand.x && o.y === cand.y) ? cand : null;
+      // The Moon, when really there, is found by its disc; a star near its predicted spot isn't it.
+      const det = b.kind !== "moon" && cand && !objs.some(o => o.x === cand.x && o.y === cand.y) ? cand : null;
       objs.push({ id: "p:" + b.name, kind: b.kind, name: b.name, x: det ? det.x : p[0], y: det ? det.y : p[1], mag: b.mag, body: b, detected: !!det,
         rImg: b.kind === "moon" ? 0.26 * pxPerDeg : 0 });
     }
