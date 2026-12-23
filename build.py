@@ -86,4 +86,9 @@ for s in (180, 192, 512):
     p = os.path.join(icons, f"icon-{s}.png")
     if not os.path.exists(p):
         png(p, s)
-print("Built index.html, dist/artifact.html and icons/")
+# Base64 copy of the star fields for hosts that don't serve binary files (the claude.ai artifact).
+import base64
+if os.path.exists(os.path.join(ROOT, "fields.bin")):
+    with open(os.path.join(ROOT, "dist", "fields.txt"), "w") as f:
+        f.write(base64.b64encode(open(os.path.join(ROOT, "fields.bin"), "rb").read()).decode())
+print("Built index.html, dist/artifact.html, dist/fields.txt and icons/")

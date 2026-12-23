@@ -10,9 +10,16 @@ const DeepFields = (() => {
 
   function load() {
     if (!loading) loading = (async () => {
-      const res = await fetch("fields.bin");
-      if (!res.ok) throw new Error("fields " + res.status);
-      const buf = await res.arrayBuffer(), dv = new DataView(buf);
+      // The binary file where it can be served (the installable app); a base64 text copy elsewhere.
+      let buf = null;
+      try { const res = await fetch("fields.bin"); if (res.ok && !/text\/html/.test(res.headers.get("content-type") || "")) buf = await res.arrayBuffer(); } catch {}
+      if (!buf) {
+        const res = await fetch("fields.txt"); if (!res.ok) throw new Error("fields " + res.status);
+        const bin = atob((await res.text()).trim()), u8 = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        buf = u8.buffer;
+      }
+      const dv = new DataView(buf);
       const hlen = dv.getUint32(0, true);
       const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hlen)));
       let off = 4 + hlen;
