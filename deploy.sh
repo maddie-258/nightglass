@@ -5,7 +5,7 @@ set -e
 cd "$(dirname "$0")"
 python3 build.py
 rm -rf _site && mkdir _site
-cp -r index.html manifest.json sw.js icons _site/
+cp -r index.html manifest.json sw.js icons fields.bin _site/
 touch _site/.nojekyll
 cd _site
 git init -q -b gh-pages

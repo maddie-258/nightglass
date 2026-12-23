@@ -93,7 +93,7 @@ function buildHome() {
   const key = ["star", "planet", "galaxy", "nebula", "cluster", "moon", "feature", "comet", "trail"].map(k =>
     `<div class="key-item" style="color:${KINDS[k].color}"><span class="ring"></span><span style="color:#c3cae0">${KINDS[k].plural}</span></div>`).join("");
   $("#homeKey").innerHTML = key + `<div class="key-item" style="color:var(--c-planet)"><span class="ring dashed"></span><span style="color:#c3cae0">Predicted position</span></div>`;
-  $("#catalogLine").textContent = `Catalog · ${BSC_DATA.split("\n").length.toLocaleString()} stars · ${DSOS.length} deep-sky objects · 7 planets + Moon`;
+  $("#catalogLine").textContent = `Catalog · ${BSC_DATA.split("\n").length.toLocaleString()} stars · ${DSOS.length.toLocaleString()} galaxies, nebulae and clusters · 7 planets + Moon`;
   startTwinkle();
 }
 
@@ -183,12 +183,26 @@ async function run(source, date, isSample, entry) {
     $("#steps [data-step=detect] small").textContent = `${S.detections.filter(d => !d.extended).length} points`;
     step("solve"); await tick();
     const small = $("#steps [data-step=solve] small");
-    S.solve = await plateSolve(S.detections, S.W, S.H, p => small.textContent = Math.round(p * 100) + "%", S.date);
+    // A photo with a galaxy or nebula glow may be a telescope close-up: try the faint star fields first
+    // (a few seconds at most) before the wide-sky search.
+    const withGlowStars0 = smallDisc ? allDets : clearDets;
+    if (rawExt.some(c => c.area < res.W * res.H * 0.5) && withGlowStars0.length >= 6) {
+      small.textContent = "telescope fields…";
+      const d = await DeepFields.solve(withGlowStars0, S.W, S.H, null, 2500);
+      if (d) { S.solve = d; S.detections = withGlowStars0; }
+    }
+    if (!S.solve) S.solve = await plateSolve(S.detections, S.W, S.H, p => small.textContent = Math.round(p * 100) + "%", S.date);
     // Stars embedded in a glow can be real catalog stars (the Pleiades sit inside their nebula): try again with them.
     const withGlowStars = (smallDisc ? allDets : clearDets);
     if (!S.solve && withGlowStars.length > S.detections.length) {
       const s2 = await plateSolve(withGlowStars, S.W, S.H, p => small.textContent = Math.round(p * 100) + "%", S.date);
       if (s2) { S.solve = s2; S.detections = withGlowStars; }
+    }
+    // Telescope close-ups: match the faint stars around the best-known galaxies, nebulae and clusters.
+    if (!S.solve && withGlowStars.length >= 6) {
+      small.textContent = "telescope fields…";
+      const d = await DeepFields.solve(withGlowStars, S.W, S.H, p => small.textContent = "telescope fields " + Math.round(p * 100) + "%", 5000);
+      if (d) { S.solve = d; S.detections = withGlowStars; }
     }
     if (!S.solve && S.moon) S.solve = moonAnchoredSolve(S.moon, clearDets, S.W, S.H, S.date);
     small.textContent = S.solve ? `${S.solve.matches.length + (S.solve.planetsHit || 0)} matched` : "no match";
@@ -297,8 +311,19 @@ async function identifyWithClaude() {
   aiBusy = true; S.aiState = "busy"; renderAi();
   const run = S.runId;
   try {
-    const blob = await imageBlob(S.enhanced, 1280, lim.images);
-    const res = await sample.json(claudePrompt(), { images: [blob], modelTier: "default" });
+    const images = [await imageBlob(S.enhanced, 1280, lim.images)];
+    // A sharper, zoomed crop of the biggest glow helps Claude recognise the galaxy or nebula.
+    const glow = S.objects.filter(o => o.ell && (o.unidentified || o.ai || o.dso) && !o.milky).sort((a, b) => b.ell.a - a.ell.a)[0];
+    let crop = null;
+    if (glow && (lim.images.maxCount || 1) >= 2) {
+      const half = Math.min(Math.max(S.W, S.H) / 2, glow.ell.a * 1.6), c = document.createElement("canvas");
+      c.width = c.height = Math.min(1024, Math.round(half * 2));
+      c.getContext("2d").drawImage(S.enhanced, glow.x - half, glow.y - half, half * 2, half * 2, 0, 0, c.width, c.height);
+      images.push(await imageBlob(c, 1024, lim.images));
+      crop = { x: glow.x / S.W, y: glow.y / S.H, half: half / S.W };
+    }
+    const hard = !S.solve || S.objects.some(o => o.unidentified);
+    const res = await sample.json(claudePrompt(crop), { images, modelTier: hard ? "complex" : "default" });
     if (run !== S.runId) return; // a newer photo replaced this one
     applyAi(res);
     renderResult(); draw();
@@ -394,11 +419,13 @@ function imageBlob(canvas, maxSide, imgLim) {
   return (async () => { for (const q of [0.88, 0.75, 0.6, 0.45]) { const b = await tryQ(q); if (b && (!imgLim.maxInputBytes || b.size <= imgLim.maxInputBytes)) return b; } throw { code: "image_too_large" }; })();
 }
 
-function claudePrompt() {
+function claudePrompt(crop) {
   const { W, H } = S, fx = x => (x / W).toFixed(3), fy = y => (y / H).toFixed(3);
   const lines = [];
   lines.push(`You are helping an astronomy app label a night-sky photo. The attached image is the user's photo after enhancement. Positions are fractions of the image width (x) and height (y), measured from the top-left corner.`);
   lines.push(`Photo taken: ${S.date.toISOString()}.`);
+  if (crop) lines.push(`A second image is a zoomed crop of the largest glow, centred at (${crop.x.toFixed(3)}, ${crop.y.toFixed(3)}) in the full photo. Give all positions in full-photo coordinates.`);
+  lines.push(`Accuracy matters more than anything: a wrong name is worse than no name. Only name an object when its appearance clearly matches; otherwise give a lower confidence. For galaxies, weigh the shape (face-on, tilted or edge-on), dust lanes, bulge, arms and any companions.`);
   if (S.solve) {
     const cam = S.solve.camera, [ra, dec] = vecToRadec(cam.unproject(W / 2, H / 2)), [fw, fh] = cam.fov();
     lines.push(`The app matched the star pattern: field centre RA ${fmtRA(ra)}, Dec ${fmtDec(dec)}, field of view ${fw.toFixed(1)}° × ${fh.toFixed(1)}°.`);
@@ -601,7 +628,7 @@ function buildObjects() {
     const usedDet = new Set();
     // Every matched star counts toward the identification, but only the notable ones are ringed:
     // stars with proper names, plus the brightest others (up to 60 in all).
-    const shown = S.solve.matches.filter(m => !m.star.isPlanet).sort((a, b) => (b.star.named - a.star.named) || a.star.mag - b.star.mag);
+    const shown = S.solve.matches.filter(m => !m.star.isPlanet && !m.star.gaia).sort((a, b) => (b.star.named - a.star.named) || a.star.mag - b.star.mag);
     let nShown = 0;
     for (const m of shown) {
       usedDet.add(m.det);
@@ -632,13 +659,20 @@ function buildObjects() {
       objs.push({ id: "p:" + b.name, kind: b.kind, name: b.name, x: det ? det.x : p[0], y: det ? det.y : p[1], mag: b.mag, body: b, detected: !!det,
         rImg: b.kind === "moon" ? 0.26 * pxPerDeg : 0 });
     }
-    // Deep sky. In a wide view only objects bright enough to show are ringed; zoomed in, fainter ones too.
-    const fovW = cam.fov()[0], magLimit = fovW > 40 ? 6.5 : fovW > 15 ? 8.5 : 12;
+    // Deep sky. In a wide view only objects bright enough to show are ringed; zoomed in, fainter ones
+    // too. Anything sitting on a glow Nightglass actually sees is always included.
+    const fovW = cam.fov()[0], magLimit = fovW > 40 ? 6.5 : fovW > 15 ? 8.5 : fovW > 4 ? 11 : 13;
+    const cosFov = Math.cos(Math.min(85, Math.hypot(...cam.fov()) / 2 + 2) * D2R);
     for (const d of DSOS) {
-      const v = radecToVec(d[3], d[4]), p = cam.project(v); if (!inFrame(p)) continue;
+      const v = radecToVec(d[3], d[4]); if (dot(v, cam.B.c) < cosFov) continue;
+      const p = cam.project(v); if (!inFrame(p)) continue;
       const near = (S.extended || []).some(c => c.kind !== "milkyway" && (inEllipse(c, p[0], p[1], 1.2) || Math.hypot(c.x - p[0], c.y - p[1]) < diag * 0.02));
-      if (d[5] > magLimit && !near) continue;
-      objs.push({ id: "d:" + d[0], kind: d[2], name: d[1], x: p[0], y: p[1], mag: d[5], dso: d, detected: d[5] < 5 || near, rImg: (d[6] / 60 / 2) * pxPerDeg });
+      const curated = !!DSO_LORE[d[0]];
+      if (!near && (d[5] > magLimit || (!curated && fovW > 15 && d[5] > magLimit - 2))) continue;
+      if (!near && d[6] * pxPerDeg / 60 < 3 && d[5] > 9) continue; // too small and faint to matter at this scale
+      const ell = catalogEllipse(cam, d);
+      objs.push({ id: "d:" + d[0], kind: d[2], name: d[1], x: p[0], y: p[1], mag: d[5] < 99 ? d[5] : null, dso: d, detected: d[5] < 5 || near,
+        rImg: (d[6] / 60 / 2) * pxPerDeg, ell: ell && ell.a > 8 ? ell : null });
     }
     // Constellation lines.
     for (const [con, segs] of CONSTELLATION_LINES) {
@@ -694,15 +728,34 @@ function buildObjects() {
     if (kind === "moon" && (S.moon || objs.some(o => o.kind === "moon"))) return;
     let x = Math.max(0, Math.min(1, +a.x)) * W, y = Math.max(0, Math.min(1, +a.y)) * H, ell = null;
     const r = Math.max(8, Math.min(0.6, +a.radius || 0.03) * W);
+    let conf = +a.confidence;
+    // Checks on Claude's galaxy, nebula and cluster names. With the sky matched, the named object must
+    // really be where Claude points; without, its catalog shape must fit the glow that was measured.
+    if (kind === "galaxy" || kind === "nebula" || kind === "cluster") {
+      if (S.solve) {
+        if (!dso) { if (conf < 0.8) return; }
+        else {
+          const q = S.solve.camera.project(radecToVec(dso[3], dso[4]));
+          if (!q || Math.hypot(q[0] - x, q[1] - y) > Math.max(diag * 0.06, (dso[6] / 120) * S.solve.camera.scale * D2R * 1.5)) return;
+          x = q[0]; y = q[1];
+        }
+      }
+    }
     if (kind === "galaxy" || kind === "nebula" || kind === "cluster" || kind === "comet") {
       const u = objs.filter(o => o.unidentified || o.milky).map(o => [o, Math.hypot(o.x - x, o.y - y)])
         .filter(([o, d]) => d < Math.max(r, o.ell.a, diag * 0.08)).sort((p, q) => p[1] - q[1])[0];
-      if (u && (!u[0].milky || a.kind === "milky_way")) { objs.splice(objs.indexOf(u[0]), 1); x = u[0].x; y = u[0].y; ell = u[0].ell; }
+      if (u && (!u[0].milky || a.kind === "milky_way")) {
+        objs.splice(objs.indexOf(u[0]), 1); x = u[0].x; y = u[0].y; ell = u[0].ell;
+        const e = dso && dso[8];
+        if (!S.solve && e && e.maj && e.min && ell) {
+          const catR = e.maj / e.min, measR = ell.a / Math.max(1, ell.b);
+          if ((catR > 2.5 && measR < 1.5) || (catR < 1.4 && measR > 2.8)) conf = Math.min(conf, 0.5); // shape doesn't fit: only "possibly"
+        }
+      } else if (!S.solve && kind === "galaxy") conf = Math.min(conf, 0.55); // nothing measured where Claude points
     } else if (kind === "star" || kind === "planet") {
       const d = S.detections.filter(q => Math.hypot(q.x - x, q.y - y) < diag * 0.025).sort((p, q) => q.flux - p.flux)[0];
       if (d) { x = d.x; y = d.y; }
     }
-    const conf = +a.confidence;
     objs.push({ id: "a:" + i, kind, name: (conf < 0.6 ? "Possibly " : "") + a.name, x, y, ell, rImg: ell ? undefined : r, dso, ai: a, aiConf: conf,
       milky: a.kind === "milky_way", detected: true, mag: dso ? dso[5] : null, rank: 2 });
   });
@@ -735,7 +788,7 @@ function renderResult() {
     const cons = [...new Set(S.solve.matches.filter(m => m.star.con).map(m => m.star.con))].map(conName);
     cells.push(["Field centre", `${fmtRA(ra).replace(/ \d+s$/, "")} · ${fmtDec(dec)}`]);
     cells.push(["Field of view", `${fx.toFixed(1)}° × ${fy.toFixed(1)}°`]);
-    cells.push([S.solve.seededByClaude ? "Matched with Claude" : S.solve.anchoredOnMoon ? "Matched to Moon +" : "Stars matched", `${S.solve.matches.length + (S.solve.planetsHit || 0)} (± ${S.solve.rms.toFixed(1)} px)`]);
+    cells.push([S.solve.deep ? "Faint stars matched" : S.solve.seededByClaude ? "Matched with Claude" : S.solve.anchoredOnMoon ? "Matched to Moon +" : "Stars matched", `${S.solve.matches.length + (S.solve.planetsHit || 0)} (± ${S.solve.rms.toFixed(1)} px)`]);
     cells.push(["Constellations", cons.length ? cons.slice(0, 4).join(", ") + (cons.length > 4 ? ` +${cons.length - 4}` : "") : "—"]);
   } else if (S.moon) {
     const mb = solarSystem(S.date).find(b => b.kind === "moon");
@@ -780,8 +833,8 @@ function rowSub(o) {
   if (o.unidentified) return `Soft glow · ${Math.round(2 * o.ell.a)} px across`;
   if (o.ai && !o.dso) return [o.ai.type, o.ai.constellation].filter(Boolean).join(" · ") + " · seen by Claude";
   if (o.kind === "unknown" || !o.dso) return "Not matched to the catalog";
-  const L = DSO_LORE[o.dso[0]];
-  return `${o.dso[0]} · ${L ? L.sub : KINDS[o.kind].label} · ${conName(o.dso[7])}`;
+  const L = DSO_LORE[o.dso[0]], e = o.dso[8];
+  return [o.dso[1] !== o.dso[0] ? o.dso[0] : (e && e.ngc !== o.dso[0] ? e.ngc : ""), L ? L.sub : (e ? e.sub : KINDS[o.kind].label), conName(o.dso[7])].filter(Boolean).join(" · ");
 }
 function isWaxing() { return moonWaxing(S.date); }
 
@@ -876,7 +929,7 @@ function renderOverlay(sw, sh) {
       const [x, y] = screenOf(o), z = S.view.z;
       const rx = Math.max(10, o.ell.a * z), ry = Math.max(8, o.ell.b * z), ang = (o.ell.ang * R2D).toFixed(1);
       if (x < -rx || y < -rx || x > sw + rx || y > sh + rx) continue;
-      const dash = o.unidentified ? ' stroke-dasharray="3 5"' : o.milky ? ' stroke-dasharray="10 8"' : "";
+      const dash = o.unidentified ? ' stroke-dasharray="3 5"' : o.milky ? ' stroke-dasharray="10 8"' : !o.detected ? ' stroke-dasharray="4 4"' : "";
       out += `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${ang})" fill="none" stroke="${col}"${dash} style="filter:drop-shadow(0 0 3px ${col}88)">` +
         `<ellipse rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" stroke-width="1.8"/>` +
         (o.milky ? "" : `<ellipse rx="${(rx + 5).toFixed(1)}" ry="${(ry + 5).toFixed(1)}" stroke-width=".8" stroke-opacity=".5"/>`) + `</g>`;
@@ -1086,11 +1139,20 @@ function openDetail(o) {
     facts = [["Brightness rank", `#${o.rank} in this photo`], ["Pixel position", `${Math.round(o.x)}, ${Math.round(o.y)}`]];
     about = "This could be a star, a planet, an aircraft or satellite, or a bright pixel from the camera sensor. Once Nightglass can match enough stars in a photo, points like this get names.";
   } else {
-    const ds = o.dso, L = DSO_LORE[ds[0]];
-    sub = (L?.sub || k.label) + ` in ${conName(ds[7])}`;
-    facts = [["Catalog", ds[0]], ["Type", L?.sub || k.label], ["Distance", L?.dist || "—"], ["Apparent magnitude", fmtMag(ds[5])],
-      ["Apparent size", ds[6] >= 60 ? `${(ds[6] / 60).toFixed(1)}°` : `${ds[6]}′`], ["Constellation", conName(ds[7])], ["Right ascension", fmtRA(ds[3])], ["Declination", fmtDec(ds[4])]];
-    about = (L?.about || "") + (ds[5] > 6 ? " It is too faint to see without binoculars or a telescope, so the ring shows its position rather than something visible in the photo." : "");
+    const ds = o.dso, L = DSO_LORE[ds[0]], e = ds[8] || {};
+    const typeName = L?.sub || e.sub || k.label, dist = L?.dist || redshiftDistance(e.rv);
+    sub = typeName + ` in ${conName(ds[7])}`;
+    const ids = [ds[0], e.ngc].filter((x, i, a) => x && a.indexOf(x) === i).join(" · ");
+    const size = e.maj ? (e.min && e.min !== e.maj ? `${e.maj.toFixed(1)}′ × ${e.min.toFixed(1)}′` : `${e.maj.toFixed(1)}′`) : ds[6] >= 60 ? `${(ds[6] / 60).toFixed(1)}°` : `${ds[6]}′`;
+    facts = [["Catalog", ids], ["Type", typeName]];
+    if (e.hubble) facts.push(["Hubble type", e.hubble]);
+    facts.push(["Distance", dist || "—"]);
+    if (ds[5] < 99) facts.push(["Apparent magnitude", fmtMag(ds[5])]);
+    facts.push(["Apparent size", size], ["Constellation", conName(ds[7])], ["Right ascension", fmtRA(ds[3])], ["Declination", fmtDec(ds[4])]);
+    const others = (e.alt || []).filter(n => n !== ds[1]);
+    if (others.length) facts.push(["Also called", others.join(", ")]);
+    const gen = `${ds[1]} is ${e.hubble && hubbleText(e.hubble) ? hubbleText(e.hubble) : "a " + typeName.toLowerCase()} in ${conName(ds[7])}${ds[5] < 99 ? `, shining at magnitude ${fmtMag(ds[5])}` : ""}${e.maj ? ` and spanning ${size} of sky` : ""}.`;
+    about = (L?.about || gen) + (ds[5] > 6 && ds[5] < 99 && !o.seen && !o.ai ? " It is too faint to see without binoculars or a telescope, so the ring shows its position rather than something visible in the photo." : "");
     myth = L?.myth?.length ? L.myth : CON_MYTH[ds[7]] ? [[CON_MYTH[ds[7]][0] + " · " + conName(ds[7]), CON_MYTH[ds[7]][1]]] : [];
   }
   $("#detailContent").innerHTML = `

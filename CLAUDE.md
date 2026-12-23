@@ -14,6 +14,12 @@ The app is published in two places, and both must be updated after every change:
 
 If you change the offline cache behaviour in `sw.js`, bump the `CACHE` name.
 
+## Data files
+
+- `src/bsc.js`: Yale Bright Star Catalogue (stars). `src/ngc.js`: OpenNGC deep-sky objects (CC BY-SA 4.0; keep the attribution).
+- `fields.bin`: Gaia DR3 faint stars (G < 13.5) around 451 deep-sky targets, loaded on demand by `src/deepfield.js`. It's committed, copied by `deploy.sh`, and must also be published with the claude.ai artifact as a file named `fields.bin`.
+- The download and conversion scripts were one-off; the raw downloads live in `.tools/` (git-ignored).
+
 ## Rules from the user
 
 - Photo enhancement must only brighten: never subtract the sky or light pollution, and never make a pixel darker than the original.

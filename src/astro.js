@@ -317,7 +317,19 @@ function verifyCamera(cam, targets, pts, W, H, R) {
     const r = { lo: best, depthMag, matches, inFrame, n, rms: matches.length ? Math.sqrt(se / matches.length) : 99 };
     if (!out || r.lo > out.lo) out = r;
   }
-  return out || { lo: -99, matches: [], inFrame: [] };
+  if (out) out.rho = brightnessAgreement(out.matches);
+  return out || { lo: -99, matches: [], inFrame: [], rho: 0 };
+}
+
+// Spearman rank correlation between catalog brightness and detected brightness of matched stars.
+// A real match has brighter catalog stars appearing brighter; a chance alignment shows no relation.
+function brightnessAgreement(matches) {
+  const ms = matches.filter(m => !m.star.isPlanet), n = ms.length;
+  if (n < 5) return 0;
+  const rank = arr => { const o = arr.map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]), r = new Array(arr.length); o.forEach(([, i], k) => r[i] = k); return r; };
+  const rm = rank(ms.map(m => m.star.mag)), rf = rank(ms.map(m => -m.det.flux));
+  let d2 = 0; for (let i = 0; i < n; i++) d2 += (rm[i] - rf[i]) ** 2;
+  return 1 - 6 * d2 / (n * (n * n - 1));
 }
 
 // detections: [{x, y, flux}] sorted brightest first. Returns {camera, matches, rms, logOdds} or null.
@@ -367,6 +379,8 @@ async function plateSolve(detections, W, H, onProgress, date) {
   };
 
   let best = null, tested = 0;
+  // Real matches line up to a few pixels; a loose fit that collects stars from all over is a coincidence.
+  const rmsMax = Math.max(3, tightR * 0.45);
   const t0 = performance.now(); let lastYield = t0;
   const TOL = 0.03;
   outer:
@@ -392,7 +406,7 @@ async function plateSolve(detections, W, H, onProgress, date) {
         const z = (quick - chance) / Math.sqrt(chance + 1);
         if (quick < 5 || z < 3) continue;
         const r = refine(cam);
-        if (r && (!best || r.lo > best.lo)) best = r;
+        if (r && r.rho >= 0.3 && r.rms <= rmsMax && (!best || r.lo > best.lo)) best = r;
         if (best && best.lo > 40) break outer; // overwhelming: stop searching
       }
     }
@@ -405,7 +419,8 @@ async function plateSolve(detections, W, H, onProgress, date) {
   }
   // Accept only when the photo makes this camera overwhelmingly more likely than chance
   // (odds above about a billion to one, which also covers the many guesses tried).
-  if (!best || best.lo < 25 || best.matches.length < 6) return null;
+  // ...and the matched stars' brightness must agree with the catalog (chance alignments don't).
+  if (!best || best.lo < 25 || best.matches.length < 6 || best.rho < 0.3 || best.rms > rmsMax) return null;
   // Final list: every catalog star within a tight radius, for labelling.
   // Label with a radius set by how well the fit actually lines up, so crowded fields don't swap neighbours.
   const finR = Math.max(3, Math.min(tightR * 1.5, 3 * (best.rms || tightR) + 1.5));

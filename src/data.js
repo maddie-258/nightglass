@@ -773,18 +773,23 @@ Object.assign(DSO_LORE, {
 });
 
 // Lookup by catalog id, Messier/NGC number or common name, for names Claude returns.
+// Lookup by catalog id, Messier/NGC/IC number or common name, for names Claude returns. Built on first
+// use, after the OpenNGC objects are merged in (deepsky.js).
 const DSO_LOOKUP = (() => {
   const key = s => String(s).toLowerCase().replace(/^the\s+/, "").replace(/[^a-z0-9]/g, "");
-  const m = new Map();
-  for (const d of DSOS) {
-    m.set(key(d[0]), d); m.set(key(d[1]), d);
-    m.set(key(d[1].replace(/ (Galaxy|Nebula|Cluster)$/i, "")), d);
-    const mm = d[0].match(/^M(\d+)$/); if (mm) m.set("messier" + mm[1], d);
-  }
-  const alias = { "M51":"whirlpool", "M42":"greatorionnebula", "M45":"sevensisters", "M31":"andromeda", "M44":"praesepe", "NGC 5139":"omegacen", "M104":"sombrero", "NGC 869":"hpersei", "M57":"ring", "NGC 6960":"veil", "M8":"lagoon", "M20":"trifid", "M27":"dumbbell", "M1":"crab", "LMC":"lmc", "SMC":"smc", "NGC 104":"47tuc", "NGC 3372":"etacarinaenebula", "NGC 5194":"m51a" };
-  for (const [id, a] of Object.entries(alias)) { const d = DSOS.find(x => x[0] === id); if (d) m.set(a, d); }
-  m.set("ngc5194", DSOS.find(x => x[0] === "M51")); m.set("ngc224", DSOS.find(x => x[0] === "M31")); m.set("ngc1976", DSOS.find(x => x[0] === "M42"));
-  return name => m.get(key(name)) || null;
+  let m = null;
+  const build = () => {
+    m = new Map();
+    const put = (k, d) => { const kk = key(k); if (kk && !m.has(kk)) m.set(kk, d); };
+    for (const d of DSOS) {
+      put(d[0], d); put(d[1], d); put(d[1].replace(/ (Galaxy|Nebula|Cluster)$/i, ""), d);
+      const mm = d[0].match(/^M(\d+)$/); if (mm) put("messier" + mm[1], d);
+      if (d[8]) { put(d[8].ngc, d); for (const a of d[8].alt) { put(a, d); put(a.replace(/ (Galaxy|Nebula|Cluster)$/i, ""), d); } }
+    }
+    const alias = { "M42": "greatorionnebula", "M45": "sevensisters", "M31": "andromeda", "M44": "praesepe", "NGC 5139": "omegacen", "NGC 869": "hpersei", "NGC 104": "47tuc", "NGC 3372": "etacarinaenebula" };
+    for (const [id, a] of Object.entries(alias)) { const d = DSOS.find(x => x[0] === id); if (d) put(a, d); }
+  };
+  return name => { if (!m) build(); return m.get(key(name)) || null; };
 })();
 
 // What an unidentified extended object of each kind is likely to be.
