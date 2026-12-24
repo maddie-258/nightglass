@@ -121,6 +121,23 @@ input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; poin
 .lib-empty p { margin: 0; max-width: 40ch; }
 .err-detail { display: block; color: var(--faint); font: 11px var(--mono); margin-top: 4px; overflow-wrap: anywhere; }
 .lib-empty .btn { min-height: 48px; }
+.learn-more { margin-top: 10px; display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--kind) 55%, transparent); color: var(--kind); font-size: 13.5px; font-weight: 500; background: color-mix(in srgb, var(--kind) 10%, transparent); }
+.learn-more:hover { background: color-mix(in srgb, var(--kind) 20%, transparent); }
+#story { background: var(--ink); z-index: 12; transform: translateX(100%); transition: transform .35s cubic-bezier(.2,.8,.2,1); }
+#story.open { transform: none; }
+.s-wrap { width: 100%; max-width: 680px; margin: 0 auto; padding: 0 20px calc(env(safe-area-inset-bottom, 0px) + 56px); display: grid; gap: 26px; }
+.s-head { display: grid; gap: 10px; padding-top: 8px; }
+.s-culture { color: var(--c-star); }
+.s-title { margin: 0; font: 400 clamp(32px, 8vw, 48px)/1.08 var(--display); text-wrap: balance; }
+.s-meta { margin: 0; color: var(--faint); font: 12px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.s-art { margin: 0; border: 1px solid var(--line); border-radius: 14px; background: radial-gradient(120% 120% at 50% 0%, #121a33, #05070d 70%); padding: 6px; }
+.s-art svg { width: 100%; height: auto; display: block; }
+.s-body { display: grid; gap: 18px; }
+.s-body p { margin: 0; font-size: 17px; line-height: 1.75; color: #dde2ef; max-width: 62ch; }
+.s-body p:first-child::first-letter { float: left; font: 400 3.4em/0.85 var(--display); color: var(--c-star); padding: 6px 10px 0 0; }
+.s-where { border: 1px solid var(--line); border-radius: 12px; background: var(--deep); padding: 14px 16px; display: grid; gap: 8px; }
+.s-where p { margin: 0; color: #c3cae0; font-size: 15px; }
+.s-note { margin: 0; color: var(--faint); font-size: 13px; font-style: italic; }
 .featlist { display: flex; flex-wrap: wrap; gap: 8px; }
 .tips { color: var(--dim); font-size: 13.5px; margin: 0; padding-left: 18px; display: grid; gap: 4px; }
 .catalog-line { color: var(--faint); font-size: 12px; }
@@ -255,6 +272,16 @@ input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; poin
       <p class="catalog-line mono" id="catalogLine"></p>
     </div>
   </div>
+</section>
+
+<!-- ============ STORY ============ -->
+<section id="story" class="screen" aria-hidden="true">
+  <div class="bar">
+    <button class="iconbtn" id="storyBack" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <h2></h2>
+    <button class="iconbtn redbtn" data-redlight aria-label="Toggle red night-vision mode"></button>
+  </div>
+  <article id="storyContent" class="s-wrap"></article>
 </section>
 
 <!-- ============ LIBRARY ============ -->

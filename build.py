@@ -13,7 +13,7 @@ SRC = os.path.join(ROOT, "src")
 read = lambda name: open(os.path.join(SRC, name), encoding="utf-8").read()
 
 shell = read("shell.html")
-script = "\n".join(read(n) for n in ["data.js", "ngc.js", "deepsky.js", "bsc.js", "astro.js", "deepfield.js", "vision.js", "moon.js", "library.js", "app.js"])
+script = "\n".join(read(n) for n in ["data.js", "ngc.js", "deepsky.js", "bsc.js", "astro.js", "deepfield.js", "vision.js", "moon.js", "library.js", "stories.js", "app.js"])
 body = shell + "\n<script>\n" + script.replace("</script", "<\\/script") + "\n</script>\n"
 
 head = """<!doctype html>

@@ -1168,7 +1168,7 @@ function openDetail(o) {
       <div class="facts">${facts.map(([a, b]) => `<div><span class="eyebrow">${esc(a)}</span><b>${esc(b)}</b></div>`).join("")}</div>
       ${about ? `<div class="d-sec"><h3>About</h3><p>${esc(about)}</p></div>` : ""}
       ${extra}
-      ${myth.length ? `<div class="d-sec"><h3>Myth and lore</h3><div class="myths">${myth.map(([c, t]) => `<div class="myth"><span class="eyebrow">${esc(c)}</span><p>${esc(t)}</p></div>`).join("")}</div></div>` : ""}
+      ${myth.length ? `<div class="d-sec"><h3>Myth and lore</h3><div class="myths">${myth.map(([c, t]) => { const sk = storyFor(o, c); return `<div class="myth"><span class="eyebrow">${esc(c)}</span><p>${esc(t)}</p>${sk ? `<button class="learn-more" data-story="${sk}">Learn more <span aria-hidden="true">→</span></button>` : ""}</div>`; }).join("")}</div></div>` : ""}
       ${o.ai ? `<p class="footnote">Seen by Claude: recognised from its appearance in your photo${o.dso ? "; facts are from Nightglass's catalog" : "; facts written by Claude"}. Confidence ${Math.round(o.aiConf * 100)}%. The ring shows ${o.ell ? "the glow Nightglass measured" : "roughly where Claude saw it"}.</p>` : o.aiConfirmed ? `<p class="footnote">Claude also recognised this object in your photo.</p>` : ""}
     </div>`;
   // Crop of the enhanced photo around the object.
@@ -1177,6 +1177,7 @@ function openDetail(o) {
   cc.drawImage(S.enhanced, o.x - r, o.y - r, 2 * r, 2 * r, 0, 0, 236, 236);
   if (o.kind === "moon") drawPhase($("#phaseCanvas"), o.body.illum, moonWaxing(S.date));
   d.querySelectorAll("[data-open]").forEach(b => b.addEventListener("click", () => { const t = S.objects.find(x => x.id === b.dataset.open); if (t) { history.back(); setTimeout(() => openDetail(t), 60); } }));
+  d.querySelectorAll("[data-story]").forEach(b => b.addEventListener("click", () => openStory(b.dataset.story)));
   d.scrollTop = 0;
   d.classList.add("open"); d.setAttribute("aria-hidden", "false");
   history.pushState({ detail: o.id }, "");
@@ -1197,6 +1198,68 @@ function drawPhase(c, k, waxing) {
   ctx.fill();
   ctx.restore();
   ctx.strokeStyle = "rgba(233,217,180,.35)"; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(cx, cy, R + 0.5, 0, 7); ctx.stroke();
+}
+
+// ---------------- Stories ----------------
+// Which myth card has a full story: by object and culture, or by the constellation's own myth.
+function storyFor(o, culture) {
+  const id = o.milky ? "MilkyWay" : o.kind === "feature" ? "feature" : o.dso ? o.dso[0] : o.name;
+  const k = STORY_LINKS[id + "|" + culture];
+  if (k) return STORIES[k] ? k : null;
+  const con = o.star ? o.star.con : o.dso ? o.dso[7] : null;
+  if (con && CON_STORY[con] && CON_MYTH[con] && culture.startsWith(CON_MYTH[con][0] + " · ")) return CON_STORY[con];
+  return null;
+}
+
+// A small star chart of the story's constellation, drawn from the catalog as the sky looks.
+function storyArt(st) {
+  if (!st.art) return "";
+  const idx = catalogIndex();
+  let names = [], segs = [];
+  if (typeof st.art === "string") {
+    const entry = CONSTELLATION_LINES.find(([c]) => c === st.art); if (!entry) return "";
+    segs = entry[1]; names = [...new Set(segs.flat())];
+  } else {
+    names = st.art;
+    if (st.artLine) for (let i = 1; i < names.length; i++) segs.push([names[i - 1], names[i]]);
+    if (st.art.includes("Vega") && st.art.includes("Deneb")) segs = [["Vega", "Altair"], ["Altair", "Deneb"], ["Deneb", "Vega"], ["Tarazed", "Altair"], ["Altair", "Alshain"]];
+  }
+  const stars = names.map(n => idx.byName[n]).filter(Boolean); if (stars.length < 2) return "";
+  const B = makeBasis(norm(stars.reduce((a, x) => [a[0] + x.v[0], a[1] + x.v[1], a[2] + x.v[2]], [0, 0, 0])));
+  const pts = stars.map(x => { const t = tangent(B, x.v); return { x: t[0], y: -t[1], st: x }; });
+  const minX = Math.min(...pts.map(p => p.x)), maxX = Math.max(...pts.map(p => p.x)), minY = Math.min(...pts.map(p => p.y)), maxY = Math.max(...pts.map(p => p.y));
+  const W = 320, H = 200, pad = 22, k = Math.min((W - 2 * pad) / Math.max(1e-6, maxX - minX), (H - 2 * pad) / Math.max(1e-6, maxY - minY));
+  const P = new Map(pts.map(p => [p.st.name, [pad + (p.x - minX) * k + ((W - 2 * pad) - (maxX - minX) * k) / 2, pad + (p.y - minY) * k + ((H - 2 * pad) - (maxY - minY) * k) / 2]]));
+  const lines = segs.filter(([a, b]) => P.has(a) && P.has(b)).map(([a, b]) => `<line x1="${P.get(a)[0].toFixed(1)}" y1="${P.get(a)[1].toFixed(1)}" x2="${P.get(b)[0].toFixed(1)}" y2="${P.get(b)[1].toFixed(1)}"/>`).join("");
+  const dots = pts.map(p => { const [x, y] = P.get(p.st.name), r = Math.max(1.6, 4.8 - 0.75 * p.st.mag), c = tempToRGB(SPECTRAL_TEMP[p.st.sp] || 7000);
+    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}" fill="rgb(${c.join(",")})"><title>${esc(p.st.name)}</title></circle>`; }).join("");
+  return `<figure class="s-art"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Star chart of the stars in this story"><g stroke="#9fb3ff" stroke-opacity=".45" stroke-width="1.2" stroke-linecap="round">${lines}</g>${dots}</svg></figure>`;
+}
+
+function openStory(key) {
+  const st = STORIES[key]; if (!st) return;
+  const el = $("#story");
+  const minutes = Math.max(1, Math.round(st.body.join(" ").split(/\s+/).length / 200));
+  $("#storyContent").innerHTML = `
+    <header class="s-head">
+      <span class="eyebrow s-culture">${esc(st.culture)}</span>
+      <h1 class="s-title">${esc(st.title)}</h1>
+      <p class="s-meta">${minutes} min read</p>
+    </header>
+    ${storyArt(st)}
+    <div class="s-body">${st.body.map(p => `<p>${esc(p)}</p>`).join("")}</div>
+    <aside class="s-where"><span class="eyebrow">Where to see it</span><p>${esc(st.where)}</p></aside>
+    <p class="s-note">${esc(st.note)}</p>`;
+  el.scrollTop = 0;
+  el.classList.add("open"); el.setAttribute("aria-hidden", "false");
+  history.pushState({ story: key }, "");
+}
+function closeStory(fromPop) {
+  const el = $("#story");
+  if (!el.classList.contains("open")) return false;
+  el.classList.remove("open"); el.setAttribute("aria-hidden", "true");
+  if (!fromPop) { S.ignoreNextPop = true; history.back(); } // the history step this causes isn't a second "back"
+  return true;
 }
 
 function closeDetail(fromPop) {
@@ -1391,7 +1454,11 @@ $("#libGrid").addEventListener("submit", e => { e.preventDefault(); const card =
 document.addEventListener("click", e => { if (e.target.closest("[data-go-library]")) openLibrary(); });
 $("#resultBack").addEventListener("click", () => (S.entry && S.cameFromLibrary ? openLibrary() : show("home")));
 $("#detailBack").addEventListener("click", () => closeDetail(false));
-addEventListener("popstate", () => closeDetail(true));
+addEventListener("popstate", () => {
+  if (S.ignoreNextPop) { S.ignoreNextPop = false; return; }
+  if (!closeStory(true)) closeDetail(true);
+});
+$("#storyBack").addEventListener("click", () => closeStory(false));
 document.querySelectorAll("[data-redlight]").forEach(b => b.addEventListener("click", () => {
   document.body.classList.toggle("redlight");
   try { localStorage.setItem("ng-red", document.body.classList.contains("redlight") ? "1" : "0"); } catch {}

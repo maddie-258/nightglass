@@ -30,6 +30,10 @@ Enhancement, star matching, the Moon and glow detection all run on the phone. Th
 7. **Telescope close-ups.** A zoomed-in photo of a galaxy or nebula shows only stars far fainter than the naked-eye catalog. These photos are matched against the faint stars (ESA Gaia, brighter than magnitude 13.5) around the 451 most-photographed deep-sky objects, with the same billion-to-one evidence rule. A galaxy is named only when its surrounding star pattern confirms it, never from its look alone.
 8. **Label.** With the sky solved, the app projects 30 galaxies, nebulae and clusters and 25 constellation figures onto the photo. It also projects the planets and the Moon, using orbital elements calculated for the photo's timestamp.
 
+## Stories
+
+The most significant myths have a **Learn more** button that opens the full story: 22 retellings, including Orion and the Scorpion, the Seven Sisters, Matariki, the Cowherd and the Weaver Girl, Perseus and Andromeda, Māui's fishhook, Chang'e, the Mi'kmaq bear hunt, Hōkūleʻa and the Emu in the Sky. Each has a star chart drawn from the catalog, where to see it in the sky, and a note on where the retelling comes from. Stories are in `src/stories.js`; `STORY_LINKS` and `CON_STORY` decide which myth cards get the button.
+
 ## Library
 
 Every photo you analyse is saved automatically to **My library** with all its labels and anything Claude recognised, under a name worked out from what's in it ("Pleiades", "Orion & Taurus", "Moon & Jupiter"). Tap a photo to reopen it, or use **Rename** and **Delete** under it. Reopening reuses Claude's earlier answer instead of asking again.
